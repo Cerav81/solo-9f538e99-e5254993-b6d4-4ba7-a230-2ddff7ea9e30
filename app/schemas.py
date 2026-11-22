@@ -124,3 +124,24 @@ class PlanSummary(BaseModel):
     created_at: str
     committed: bool
     commit_version: Optional[int] = None
+
+
+class NextPlanResponse(BaseModel):
+    """Result of the newest-usable-plan filter on ``GET /plans/next``.
+
+    ``plan_id`` is ``None`` when no stored plan both is reclaimable and
+    proposes a boundary above the one the filter ran against.  The
+    ``boundary_version``/``boundary_lsn`` pair is the committed state the
+    filter was evaluated against; plan and version are read atomically, so
+    they always describe the same state.
+    """
+
+    plan_id: Optional[str] = None
+    snapshot_hash: Optional[str] = None
+    reclaimable: bool
+    highest_reclaimable_segment_start_lsn: Optional[int] = None
+    segment_size: Optional[int] = None
+    created_at: Optional[str] = None
+    boundary_version: int
+    boundary_lsn: int
+    boundary_lsn_text: str

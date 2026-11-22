@@ -37,10 +37,45 @@
 | --- | --- | --- |
 | POST | `/reclaim` | 提交保护点快照，返回计划（201；相同快照幂等返回同一计划） |
 | POST | `/plans/{plan_id}/commit` | 带 `expected_version` 提交；409=版本过期 |
-| GET | `/plans` | 查询历史计划（含是否已提交、提交版本） |
+| GET | `/plans` | 查询历史计划（含是否已提交、提交版本；默认行为不变） |
+| GET | `/plans?actionable=true` | **筛选模式**：最新一份可回收且上限高于当前边界的计划 |
+| GET | `/plans/next` | 同上（专用端点，响应形状与筛选模式一致） |
 | GET | `/plans/{plan_id}` | 查询单个计划 |
 | GET | `/boundary` | 当前已提交边界与版本 |
 | GET | `/health` | 健康检查 |
+
+### 计划筛选（`/plans/next`、`/plans?actionable=true`）
+
+值班员不再需要翻一长串已失效的计划。筛选按**首次入库顺序**从新到旧，返回第一份
+`reclaimable=true` 且 `highest_reclaimable_segment_start_lsn > 当前边界` 的计划：
+
+```json
+GET /plans/next
+{
+  "plan_id": "…",
+  "snapshot_hash": "…",
+  "reclaimable": true,
+  "highest_reclaimable_segment_start_lsn": 83886080,
+  "segment_size": 16777216,
+  "created_at": "…",
+  "boundary_version": 3,
+  "boundary_lsn": 50331648,
+  "boundary_lsn_text": "0/03000000"
+}
+```
+
+- 找不到时 `plan_id` 为 `null`，仍返回本次筛选所用的 `boundary_version` /
+  `boundary_lsn`。
+- 计划与边界版本在**同一个只读事务**中读取，二者来自同一份已提交状态；可直接用
+  返回的 `boundary_version` 调 `commit`。
+- 相同快照重传返回首次入库的计划，不改变计划的新旧顺序；入库失败回滚后计划与
+  筛选索引都不会留下；推进失败不改变任何已提交状态，筛选仍基于旧边界。
+- 筛选只访问 `reclaim_frontier`（无支配计划链）上的索引条目和至多一行计划，
+  与历史总数无关；推进边界只更新被提交的那一行计划，不逐条改写历史。
+
+`GET /plans?actionable=true` 返回与 `/plans/next` 相同的一个对象（不是列表）；
+不带参数时 `/plans` 的默认列表语义完全照旧。旧版本 SQLite 卷在首次启动时一次性
+建立筛选索引（迁移），其历史计划随即参与筛选。
 
 LSN 可传 uint64 整数或 PostgreSQL 风格十六进制字符串（如 `"0/03000000"`），响应中
 两种形式都会给出，并附段文件名（如 `000000010000000000000002`）。
@@ -108,8 +143,11 @@ app/
   lsn.py         # LSN 解析/格式化、段对齐与最高完整段计算（纯函数）
   retention.py   # 保护点汇总、失效槽阻塞、快照规范化哈希（纯函数）
   schemas.py     # Pydantic 请求/响应模型
-  storage.py     # SQLite：plans 表、边界 meta、boundary_log、原子提交
+  storage.py     # SQLite：plans 表、边界 meta、boundary_log、reclaim_frontier、
+                 #   原子提交、旧卷迁移、筛选查询
   main.py        # FastAPI 路由
-tests/           # 29 个 pytest 用例（纯逻辑 + API + 重启/写失败/并发）
-scripts/smoke_test.py  # 对真实 HTTP 服务的标准库冒烟脚本
+tests/           # 48 个 pytest 用例（纯逻辑 + API + 重启/写失败/并发 + 筛选/10 万历史/旧卷）
+scripts/smoke_test.py      # 对真实 HTTP 服务的标准库冒烟脚本
+scripts/self_test_filter.py # 10 万条不同分布 / 旧卷的筛选自测
+docs/SELF_TEST.md          # 筛选功能的自测报告（已实现 / 已验证 / 未完成）
 ```

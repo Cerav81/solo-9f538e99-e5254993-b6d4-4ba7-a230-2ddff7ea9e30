@@ -20,6 +20,7 @@ from .schemas import (
     BoundaryResponse,
     CommitRequest,
     CommitResponse,
+    NextPlanResponse,
     PlanResponse,
     PlanSummary,
     ReclaimRequest,
@@ -156,8 +157,25 @@ def commit_plan(plan_id: str, req: CommitRequest) -> CommitResponse:
     )
 
 
-@app.get("/plans", response_model=list[PlanSummary])
-def list_plans(limit: int = 100) -> list[PlanSummary]:
+@app.get("/plans", response_model=None)
+def list_plans(limit: int = 100, actionable: bool = False):
+    """List stored plans (default) or run the newest-usable-plan filter.
+
+    Default behaviour is unchanged: the newest ``limit`` plans (max 500) in
+    insertion order, newest first.
+
+    Filter mode is selected with ``?actionable=true`` and returns one envelope
+    instead of a list, the same shape as ``GET /plans/next``:
+
+    ``{"plan_id": ..., "boundary_version": ..., "boundary_lsn": ..., ...}``
+
+    The plan is the newest stored plan that is reclaimable and whose limit is
+    strictly above the current committed boundary.  ``plan_id`` is ``null``
+    when none qualifies; ``boundary_version`` is always the version the filter
+    ran against.
+    """
+    if actionable:
+        return _next_plan_response()
     rows = get_storage().list_plans(limit=min(limit, 500))
     return [
         PlanSummary(
@@ -173,8 +191,47 @@ def list_plans(limit: int = 100) -> list[PlanSummary]:
     ]
 
 
+def _next_plan_response() -> NextPlanResponse:
+    match = get_storage().find_reclaim_plan()
+    if match["plan_id"] is None:
+        return NextPlanResponse(
+            plan_id=None,
+            reclaimable=False,
+            boundary_version=match["boundary_version"],
+            boundary_lsn=match["boundary_lsn"],
+            boundary_lsn_text=format_lsn(match["boundary_lsn"]),
+        )
+    return NextPlanResponse(
+        plan_id=match["plan_id"],
+        snapshot_hash=match["snapshot_hash"],
+        reclaimable=True,
+        highest_reclaimable_segment_start_lsn=match["highest_segment_lsn"],
+        segment_size=match["segment_size"],
+        created_at=match["created_at"],
+        boundary_version=match["boundary_version"],
+        boundary_lsn=match["boundary_lsn"],
+        boundary_lsn_text=format_lsn(match["boundary_lsn"]),
+    )
+
+
+@app.get("/plans/next", response_model=NextPlanResponse)
+def next_plan() -> NextPlanResponse:
+    """Filter mode: newest reclaimable plan above the current boundary.
+
+    Selection is by the original insertion order, newest first.  A plan is
+    eligible when it is ``reclaimable`` AND its ``highest_segment_lsn`` is
+    strictly above the boundary the filter ran against.  Boundary and plan are
+    read in one read transaction, so ``plan_id`` and ``boundary_version``
+    always describe the same committed state.  When nothing qualifies,
+    ``plan_id`` is ``null`` and the current boundary is still reported.
+    """
+    return _next_plan_response()
+
+
 @app.get("/plans/{plan_id}", response_model=PlanResponse)
 def get_plan(plan_id: str) -> PlanResponse:
+    # Declared after the static /plans/next route so that literal path always
+    # wins over the {plan_id} parameter route.
     try:
         row = get_storage().get_plan(plan_id)
     except PlanNotFoundError as exc:

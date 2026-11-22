@@ -10,6 +10,8 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+# Docs are shipped so the self-test report is available from the image too.
+COPY docs ./docs
 
 RUN mkdir -p /data
 VOLUME ["/data"]

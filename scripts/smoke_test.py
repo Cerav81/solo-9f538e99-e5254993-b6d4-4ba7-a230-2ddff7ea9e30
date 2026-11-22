@@ -169,11 +169,53 @@ def main() -> int:
     # 9) Plan listing and boundary query.
     code, plans = call("GET", "/plans")
     check("/plans lists stored plans", code == 200 and len(plans) >= 4)
+
+    # 10) Filter mode: newest reclaimable plan above the current boundary.
+    # At this point the boundary is segment 5 (version 4). The laggard plan
+    # (limit segment 0) and the stale basic plan (limit segment 2) are below
+    # it, so nothing should match.
+    code, nxt = call("GET", "/plans/next")
+    check(
+        "filter returns no plan when every plan is at/below the boundary",
+        code == 200 and nxt["plan_id"] is None
+        and nxt["boundary_lsn"] == 5 * SIZE,
+        str(nxt),
+    )
+    code, via_list = call("GET", "/plans?actionable=true")
+    check(
+        "/plans?actionable=true matches /plans/next",
+        code == 200 and via_list["plan_id"] is None
+        and via_list["boundary_version"] == nxt["boundary_version"],
+        str(via_list),
+    )
+
+    # A newer plan above the boundary must be returned with the version the
+    # filter observed, and that version must be usable for the commit.
+    code, future = call("POST", "/reclaim", snapshot(9, 10))  # limit segment 8
+    code, nxt = call("GET", "/plans/next")
+    check(
+        "filter returns the newest usable plan with its boundary version",
+        code == 200 and nxt["plan_id"] == future["plan_id"]
+        and nxt["boundary_version"] == expected_version + 1
+        and nxt["highest_reclaimable_segment_start_lsn"] == 8 * SIZE,
+        str(nxt),
+    )
+    code, future_commit = call(
+        "POST", f"/plans/{nxt['plan_id']}/commit",
+        {"expected_version": nxt["boundary_version"]},
+    )
+    check(
+        "filter's boundary version commits successfully",
+        code == 200 and future_commit["committed"]
+        and future_commit["boundary_lsn"] == 8 * SIZE,
+        str(future_commit),
+    )
+
     code, final_boundary = call("GET", "/boundary")
     check(
-        "final boundary persisted at segment 5",
-        final_boundary["boundary_lsn"] == 5 * SIZE
-        and final_boundary["version"] == expected_version + 1,
+        "final boundary persisted at segment 8",
+        final_boundary["boundary_lsn"] == 8 * SIZE
+        and final_boundary["version"] == expected_version + 2,
         str(final_boundary),
     )
 
